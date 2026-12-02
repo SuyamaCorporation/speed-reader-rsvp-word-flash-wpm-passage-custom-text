@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>スピードリーダー RSVP 単語フラッシュ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&family=Roboto+Mono:wght@400;700&display=swap');
+  body { font-family: 'Noto Sans JP', sans-serif; }
+  #flash-word { font-family: 'Roboto Mono', monospace; }
+  .orp-line { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: red; opacity: 0.5; pointer-events: none; }
+</style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex flex-col items-center justify-start py-8 px-4">
+  <h1 class="text-2xl font-bold mb-6 text-blue-400">スピードリーダー RSVP</h1>
+
+  <div class="w-full max-w-2xl space-y-4">
+    <!-- テキスト入力 -->
+    <div>
+      <label for="text-input" class="block text-sm text-gray-400 mb-1">テキストを貼り付け</label>
+      <textarea id="text-input" rows="6" class="w-full bg-gray-800 border border-gray-600 rounded p-3 text-sm focus:outline-none focus:border-blue-400 resize-y" placeholder="ここに読みたいテキストを貼り付けてください..."></textarea>
+    </div>
+
+    <!-- WPM設定 -->
+    <div class="flex items-center gap-4">
+      <label for="wpm-slider" class="text-sm text-gray-400 whitespace-nowrap">WPM:</label>
+      <input type="range" id="wpm-slider" min="100" max="1000" step="50" value="300" class="flex-1 accent-blue-400" aria-label="WPM速度設定">
+      <span id="wpm-display" class="text-blue-400 font-bold w-16 text-right">300 WPM</span>
+    </div>
+
+    <!-- フラッシュ表示エリア -->
+    <div class="relative bg-gray-800 border border-gray-600 rounded-lg h-32 flex items-center justify-center overflow-hidden">
+      <div class="orp-line"></div>
+      <div id="flash-word" class="text-5xl font-bold text-white z-10 px-4 text-center select-none" aria-live="polite" aria-label="フラッシュ単語表示">　</div>
+    </div>
+
+    <!-- 進捗バー -->
+    <div class="w-full bg-gray-700 rounded-full h-2" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" id="progress-bar-wrap">
+      <div id="progress-bar" class="bg-blue-500 h-2 rounded-full transition-all duration-100" style="width:0%"></div>
+    </div>
+    <div class="flex justify-between text-xs text-gray-500">
+      <span id="word-index">0 / 0</span>
+      <span id="time-remaining">残り: --</span>
+    </div>
+
+    <!-- コントロール -->
+    <div class="flex gap-3 justify-center">
+      <button id="btn-start" class="px-6 py-2 bg-blue-600 hover:bg-blue-500 rounded font-bold transition" aria-label="再生開始">▶ 開始</button>
+      <button id="btn-pause" class="px-6 py-2 bg-yellow-600 hover:bg-yellow-500 rounded font-bold transition" aria-label="一時停止" disabled>⏸ 一時停止</button>
+      <button id="btn-reset" class="px-6 py-2 bg-gray-600 hover:bg-gray-500 rounded font-bold transition" aria-label="リセット">↺ リセット</button>
+    </div>
+
+    <!-- プリセットテキスト -->
+    <div>
+      <p class="text-xs text-gray-500 mb-1">サンプルテキスト:</p>
+      <div class="flex gap-2 flex-wrap">
+        <button class="preset-btn text-xs px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded" data-preset="en" aria-label="英語サンプルテキスト">英語サンプル</button>
+        <button class="preset-btn text-xs px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded" data-preset="jp" aria-label="日本語サンプルテキスト">日本語サンプル</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const presets = {
+  en: "The quick brown fox jumps over the lazy dog. Reading is one of the most effective ways to expand your vocabulary and improve your writing skills. Speed reading allows you to process more information in less time while maintaining good comprehension.",
+  jp: "速読は情報処理速度を劇的に向上させるトレーニングです。毎日練習することで脳の情報処理能力が高まります。RSVPとは素早く単語を表示することで読書速度を上げる手法です。"
+};
+
+let words = [];
+let currentIndex = 0;
+let timer = null;
+let isPlaying = false;
+let wpm = 300;
+
+const textInput = document.getElementById('text-input');
+const wpmSlider = document.getElementById('wpm-slider');
+const wpmDisplay = document.getElementById('wpm-display');
+const flashWord = document.getElementById('flash-word');
+const progressBar = document.getElementById('progress-bar');
+const progressBarWrap = document.getElementById('progress-bar-wrap');
+const wordIndex = document.getElementById('word-index');
+const timeRemaining = document.getElementById('time-remaining');
+const btnStart = document.getElementById('btn-start');
+const btnPause = document.getElementById('btn-pause');
+const btnReset = document.getElementById('btn-reset');
+
+function escapeText(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+wpmSlider.addEventListener('input', () => {
+  wpm = parseInt(wpmSlider.value);
+  wpmDisplay.textContent = wpm + ' WPM';
+  if (isPlaying) {
+    clearInterval(timer);
+    startTimer();
+  }
+});
+
+document.querySelectorAll('.preset-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    textInput.value = presets[btn.dataset.preset] || '';
+  });
+});
+
+function tokenize(text) {
+  return text.trim().split(/\s+/).filter(w => w.length > 0);
+}
+
+function updateDisplay() {
+  if (words.length === 0) {
+    flashWord.textContent = '　';
+    wordIndex.textContent = '0 / 0';
+    timeRemaining.textContent = '残り: --';
+    progressBar.style.width = '0%';
+    progressBarWrap.setAttribute('aria-valuenow', 0);
+    return;
+  }
+  const w = words[currentIndex] || '';
+  flashWord.textContent = w;
+  wordIndex.textContent = (currentIndex + 1) + ' / ' + words.length;
+  const pct = words.length > 1 ? Math.round(currentIndex / (words.length - 1) * 100) : 100;
+  progressBar.style.width = pct + '%';
+  progressBarWrap.setAttribute('aria-valuenow', pct);
+  const remaining = Math.ceil((words.length - currentIndex - 1) / wpm * 60);
+  timeRemaining.textContent = '残り: ' + remaining + '秒';
+}
+
+function startTimer() {
+  const interval = Math.round(60000 / wpm);
+  timer = setInterval(() => {
+    currentIndex++;
+    if (currentIndex >= words.length) {
+      currentIndex = words.length - 1;
+      clearInterval(timer);
+      isPlaying = false;
+      btnStart.disabled = false;
+      btnPause.disabled = true;
+      btnStart.textContent = '▶ 開始';
+    }
+    updateDisplay();
+  }, interval);
+}
+
+btnStart.addEventListener('click', () => {
+  const text = textInput.value.trim();
+  if (!text) return;
+  if (!isPlaying) {
+    if (currentIndex === 0 || currentIndex >= words.length - 1) {
+      words = tokenize(text);
+      currentIndex = 0;
+    }
+    if (words.length === 0) return;
+    isPlaying = true;
+    btnStart.disabled = true;
+    btnPause.disabled = false;
+    updateDisplay();
+    startTimer();
+  }
+});
+
+btnPause.addEventListener('click', () => {
+  if (isPlaying) {
+    clearInterval(timer);
+    isPlaying = false;
+    btnStart.disabled = false;
+    btnStart.textContent = '▶ 再開';
+    btnPause.disabled = true;
+  }
+});
+
+btnReset.addEventListener('click', () => {
+  clearInterval(timer);
+  isPlaying = false;
+  currentIndex = 0;
+  words = [];
+  btnStart.disabled = false;
+  btnStart.textContent = '▶ 開始';
+  btnPause.disabled = true;
+  flashWord.textContent = '　';
+  wordIndex.textContent = '0 / 0';
+  timeRemaining.textContent = '残り: --';
+  progressBar.style.width = '0%';
+});
+
+// キーボード操作
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && e.target === document.body) {
+    e.preventDefault();
+    if (isPlaying) btnPause.click();
+    else btnStart.click();
+  }
+});
+
+// localStorage: WPM保存
+const savedWpm = localStorage.getItem('rsvp_wpm');
+if (savedWpm) {
+  wpmSlider.value = savedWpm;
+  wpm = parseInt(savedWpm);
+  wpmDisplay.textContent = wpm + ' WPM';
+}
+wpmSlider.addEventListener('change', () => {
+  localStorage.setItem('rsvp_wpm', wpmSlider.value);
+});
+
+btnPause.disabled = true;
+</script>
+</body>
+</html>
